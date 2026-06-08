@@ -1,0 +1,155 @@
+
+options {
+    STATIC = false;   // instance-based parser so each REPL line gets a fresh parser
+}
+
+PARSER_BEGIN(Calculator)
+
+import java.util.HashMap;
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.io.StringReader;
+
+public class Calculator {
+
+    // Symbol table persists across all REPL iterations (static field)
+    private static HashMap<String, Double> variables = new HashMap<String, Double>();
+
+    public static void main(String[] args) {
+        System.out.println("Enter expressions (type 'exit' to quit):");
+        BufferedReader console = new BufferedReader(new InputStreamReader(System.in));
+
+        while (true) {
+            try {
+                System.out.print("> ");
+                System.out.flush();
+
+                String line = console.readLine();
+                if (line == null) break;          // EOF (Ctrl-D / Ctrl-Z)
+                line = line.trim();
+
+                if (line.equalsIgnoreCase("exit")) break;
+                if (line.isEmpty()) continue;
+
+                // Fresh parser instance for each line; symbol table is static
+                Calculator parser = new Calculator(new StringReader(line));
+                double result = parser.Statement();
+                System.out.println("Result: " + result);
+
+            } catch (ParseException e) {
+                System.out.println("Syntax error: " + e.getMessage());
+            } catch (RuntimeException e) {
+                System.out.println("Error: " + e.getMessage());
+            } catch (Exception e) {
+                System.out.println("Error: " + e.getMessage());
+            }
+        }
+
+        System.out.println("Goodbye!");
+    }
+}
+
+PARSER_END(Calculator)
+
+// ---------------------------------------------------------------------------
+// Skip whitespace
+// ---------------------------------------------------------------------------
+SKIP : { " " | "\t" | "\r" | "\n" }
+
+// ---------------------------------------------------------------------------
+// Token definitions
+// EXIT is listed before IDENTIFIER so "exit" is tokenised as EXIT, not id
+// ---------------------------------------------------------------------------
+TOKEN : {
+    < NUMBER     : (["0"-"9"])+ ("." (["0"-"9"])+)? >
+  | < PLUS       : "+" >
+  | < MINUS      : "-" >
+  | < MULTIPLY   : "*" >
+  | < DIVIDE     : "/" >
+  | < ASSIGN     : "=" >
+  | < LPAREN     : "(" >
+  | < RPAREN     : ")" >
+  | < EXIT       : "exit" >
+  | < IDENTIFIER : ["a"-"z","A"-"Z","_"] (["a"-"z","A"-"Z","0"-"9","_"])* >
+}
+
+// ---------------------------------------------------------------------------
+// Grammar rules with embedded evaluation actions
+//
+// Precedence (lowest to highest):
+//   Expression  ->  Term   ( ("+"|"-") Term )*
+//   Term        ->  Factor ( ("*"|"/") Factor )*
+//   Factor      ->  NUMBER | IDENTIFIER | "(" Expression ")"
+//
+// Assignment:  IDENTIFIER "=" Expression
+// ---------------------------------------------------------------------------
+
+/** Top-level: assignment (identifier = expr) or bare expression */
+double Statement() :
+{ double val; }
+{
+    (
+        LOOKAHEAD(<IDENTIFIER> <ASSIGN>)
+        val = Assignment()
+      | val = Expression()
+    )
+    { return val; }
+}
+
+/** identifier = expression  --  stores result in symbol table */
+double Assignment() :
+{ Token t; double val; }
+{
+    t = <IDENTIFIER> <ASSIGN> val = Expression()
+    {
+        variables.put(t.image, val);
+        return val;
+    }
+}
+
+/** Addition and subtraction  --  left-associative, lowest precedence */
+double Expression() :
+{ double left, right; }
+{
+    left = Term()
+    (
+        <PLUS>  right = Term() { left += right; }
+      | <MINUS> right = Term() { left -= right; }
+    )*
+    { return left; }
+}
+
+/** Multiplication and division  --  left-associative, higher precedence */
+double Term() :
+{ double left, right; }
+{
+    left = Factor()
+    (
+        <MULTIPLY> right = Factor() { left *= right; }
+      | <DIVIDE>   right = Factor()
+        {
+            if (right == 0.0) throw new RuntimeException("Division by zero");
+            left /= right;
+        }
+    )*
+    { return left; }
+}
+
+/** Atomic value: number literal, variable lookup, or parenthesised expression */
+double Factor() :
+{ Token t; double val; }
+{
+    t = <NUMBER>
+    { return Double.parseDouble(t.image); }
+
+  | t = <IDENTIFIER>
+    {
+        if (!variables.containsKey(t.image))
+            throw new RuntimeException("Undefined variable: '" + t.image + "'");
+        return variables.get(t.image);
+    }
+
+  | <LPAREN> val = Expression() <RPAREN>
+    { return val; }
+}
+
